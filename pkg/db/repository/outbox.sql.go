@@ -129,13 +129,23 @@ func (q *Queries) CreateOutboxMessage(ctx context.Context, arg CreateOutboxMessa
 	return i, err
 }
 
-const deleteOutboxMessage = `-- name: DeleteOutboxMessage :exec
-DELETE FROM outb_outbox_messages WHERE id = $1
+const deleteOutboxMessage = `-- name: DeleteOutboxMessage :execrows
+DELETE FROM outb_outbox_messages
+WHERE id = $1
+  AND ($2::text IS NULL OR tenant_id = $2)
 `
 
-func (q *Queries) DeleteOutboxMessage(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteOutboxMessage, id)
-	return err
+type DeleteOutboxMessageParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.Text `json:"tenant_id"`
+}
+
+func (q *Queries) DeleteOutboxMessage(ctx context.Context, arg DeleteOutboxMessageParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOutboxMessage, arg.ID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getOutboxMessageByID = `-- name: GetOutboxMessageByID :one
@@ -310,11 +320,17 @@ SET status        = 'pending',
     sent_at       = NULL,
     updated_at    = NOW()
 WHERE id = $1
+  AND ($2::text IS NULL OR tenant_id = $2)
 RETURNING id, event_type, target_url, payload, status, attempts, max_attempts, next_retry_at, last_error, sent_at, tenant_id, created_by, created_at, updated_at
 `
 
-func (q *Queries) ResetOutboxMessage(ctx context.Context, id uuid.UUID) (OutbOutboxMessage, error) {
-	row := q.db.QueryRow(ctx, resetOutboxMessage, id)
+type ResetOutboxMessageParams struct {
+	ID       uuid.UUID   `json:"id"`
+	TenantID pgtype.Text `json:"tenant_id"`
+}
+
+func (q *Queries) ResetOutboxMessage(ctx context.Context, arg ResetOutboxMessageParams) (OutbOutboxMessage, error) {
+	row := q.db.QueryRow(ctx, resetOutboxMessage, arg.ID, arg.TenantID)
 	var i OutbOutboxMessage
 	err := row.Scan(
 		&i.ID,

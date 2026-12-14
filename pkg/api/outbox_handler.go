@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 
 	"github.com/cto-up/core-lib/api/helpers"
@@ -11,6 +12,7 @@ import (
 	"github.com/cto-up/outbox-lib/pkg/db"
 	"github.com/cto-up/outbox-lib/pkg/db/repository"
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/oapi-codegen/runtime/types"
 )
@@ -39,20 +41,9 @@ func RegisterHandler(store *db.Store, options api.GinServerOptions, router *gin.
 // SUPER_ADMIN sees all tenants; ADMIN sees only their own.
 func (h *OutboxHandler) ListOutboxMessages(c *gin.Context, params api.ListOutboxMessagesParams) {
 
-	tenantID, _ := c.Get(auth.AUTH_TENANT_ID_KEY)
-	tid := tenantID.(string)
-
-	// Build the tenant filter: SUPER_ADMIN can override it (or request all-tenants via nil).
-	// If caller passes ?tenant_id=X and is SUPER_ADMIN → use that.
-	// Otherwise → scope to their own tenant (unless SUPER_ADMIN with no filter → all).
-	tenantFilter := pgtype.Text{}
-	if auth.IsSuperAdmin(c) {
-		if params.TenantId != nil && *params.TenantId != "" {
-			tenantFilter = pgtype.Text{String: *params.TenantId, Valid: true}
-		}
-		// else: leave invalid = no filter = all tenants
-	} else {
-		tenantFilter = pgtype.Text{String: tid, Valid: true}
+	tenantFilter := tenantScope(c)
+	if !tenantFilter.Valid && params.TenantId != nil && *params.TenantId != "" {
+		tenantFilter = pgtype.Text{String: *params.TenantId, Valid: true}
 	}
 
 	statusFilter := pgtype.Text{}
@@ -71,8 +62,9 @@ func (h *OutboxHandler) ListOutboxMessages(c *gin.Context, params api.ListOutbox
 	}
 	pageSize := 50
 	if params.PageSize != nil && *params.PageSize > 0 {
-		pageSize = *params.PageSize
+		pageSize = min(*params.PageSize, maxPageSize)
 	}
+	page = min(page, math.MaxInt32/pageSize)
 	offset := (page - 1) * pageSize
 
 	rows, err := h.store.ListOutboxMessages(c, repository.ListOutboxMessagesParams{
@@ -96,10 +88,10 @@ func (h *OutboxHandler) ListOutboxMessages(c *gin.Context, params api.ListOutbox
 
 // RetryOutboxMessage implements api.ServerInterface.
 func (h *OutboxHandler) RetryOutboxMessage(c *gin.Context, id types.UUID) {
-	row, err := h.store.ResetOutboxMessage(c, id)
+	row, err := h.store.ResetOutboxMessage(c, repository.ResetOutboxMessageParams{ID: id, TenantID: tenantScope(c)})
 	if err != nil {
-		if errors.Is(err, noRows) {
-			c.JSON(http.StatusNotFound, helpers.ErrorResponse(err))
+		if errors.Is(err, pgx.ErrNoRows) {
+			c.JSON(http.StatusNotFound, helpers.ErrorResponse(errNotFound))
 			return
 		}
 		c.JSON(http.StatusInternalServerError, helpers.ErrorResponse(err))
@@ -118,9 +110,13 @@ func (h *OutboxHandler) RetryOutboxMessage(c *gin.Context, id types.UUID) {
 
 // DeleteOutboxMessage implements api.ServerInterface.
 func (h *OutboxHandler) DeleteOutboxMessage(c *gin.Context, id types.UUID) {
-
-	if err := h.store.DeleteOutboxMessage(c, id); err != nil {
+	n, err := h.store.DeleteOutboxMessage(c, repository.DeleteOutboxMessageParams{ID: id, TenantID: tenantScope(c)})
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, helpers.ErrorResponse(err))
+		return
+	}
+	if n == 0 {
+		c.JSON(http.StatusNotFound, helpers.ErrorResponse(errNotFound))
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -128,8 +124,18 @@ func (h *OutboxHandler) DeleteOutboxMessage(c *gin.Context, id types.UUID) {
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-// pgx returns pgx.ErrNoRows; import it via the error variable.
-var noRows = errors.New("no rows in result set")
+const maxPageSize = 100
+
+var errNotFound = errors.New("outbox message not found")
+
+// tenantScope is the tenant a caller is confined to; not valid (no filter) for
+// a SUPER_ADMIN, who reaches every message, those without a tenant included.
+func tenantScope(c *gin.Context) pgtype.Text {
+	if auth.IsSuperAdmin(c) {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: c.GetString(auth.AUTH_TENANT_ID_KEY), Valid: true}
+}
 
 func mapToDTO(row repository.OutbOutboxMessage) api.OutboxMessage {
 	dto := api.OutboxMessage{

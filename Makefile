@@ -42,6 +42,11 @@ build:
 test:
 	go test -v -race ./...
 
+# DB-backed *_Integration tests, on a throwaway Postgres container started by
+# the tests themselves (testcontainers), never a developer database.
+test-it:
+	go test -race -count=1 -tags testutils -run Integration ./...
+
 openapi: check-fe-checkout
 	@echo "Generating OpenAPI code"
 	@rm -rf $(BASE_API_FE_DIR)
@@ -75,7 +80,7 @@ export $(shell sed 's/=.*//' .env)
 DB_CONNECTION = postgres://${DATABASE_USERNAME}:${DATABASE_PASSWORD}@${DATABASE_URL}
 
 
-.PHONY: check-fe-checkout postgresup postgresdown sqlc test openapi build update-core-backend test
+.PHONY: check-fe-checkout postgresup postgresdown sqlc test test-it openapi build update-core-backend test
 
 # Library migrations are 16 digits: YYYYMMDDHHMMSS + source id 03. Consumers
 # flatten every library's migrations and their own modules into ONE goose

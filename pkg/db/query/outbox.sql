@@ -63,8 +63,11 @@ SET status        = 'pending',
     next_retry_at = NOW(),
     sent_at       = NULL,
     updated_at    = NOW()
-WHERE id = $1
+WHERE id = sqlc.arg('id')
+  AND (sqlc.narg('tenant_id')::text IS NULL OR tenant_id = sqlc.narg('tenant_id'))
 RETURNING *;
 
--- name: DeleteOutboxMessage :exec
-DELETE FROM outb_outbox_messages WHERE id = $1;
+-- name: DeleteOutboxMessage :execrows
+DELETE FROM outb_outbox_messages
+WHERE id = sqlc.arg('id')
+  AND (sqlc.narg('tenant_id')::text IS NULL OR tenant_id = sqlc.narg('tenant_id'));
