@@ -5,7 +5,7 @@ go 1.25.4
 // replace github.com/cto-up/core-lib => ../core-lib
 
 require (
-	github.com/cto-up/core-lib v0.15.0
+	github.com/cto-up/core-lib v0.16.0
 	github.com/gin-gonic/gin v1.11.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.7.6
