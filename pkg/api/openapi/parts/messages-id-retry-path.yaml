@@ -1,5 +1,5 @@
 post:
-    description: Reset a message to pending so the dispatcher will retry it immediately. Works on any status including dead. Requires ADMIN or above.
+    description: Reset a message to pending so the dispatcher will retry it immediately. Works on any status including dead, up to 20 attempts in all. Requires ADMIN or above.
     operationId: retryOutboxMessage
     parameters:
         - name: id
@@ -22,5 +22,7 @@ post:
             description: Forbidden
         "404":
             description: Not found
+        "409":
+            description: The message had 20 attempts already, retries included
         "500":
             description: Internal server error

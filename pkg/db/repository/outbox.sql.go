@@ -283,6 +283,7 @@ func (q *Queries) MarkOutboxMessageFailed(ctx context.Context, arg MarkOutboxMes
 const markOutboxMessageSent = `-- name: MarkOutboxMessageSent :one
 UPDATE outb_outbox_messages
 SET status   = 'sent',
+    attempts = attempts + 1,
     sent_at  = NOW(),
     updated_at = NOW()
 WHERE id = $1
@@ -314,23 +315,33 @@ func (q *Queries) MarkOutboxMessageSent(ctx context.Context, id uuid.UUID) (Outb
 const resetOutboxMessage = `-- name: ResetOutboxMessage :one
 UPDATE outb_outbox_messages
 SET status        = 'pending',
-    attempts      = 0,
+    max_attempts  = LEAST(GREATEST(max_attempts, attempts + $1::int), $2::int),
     last_error    = NULL,
     next_retry_at = NOW(),
     sent_at       = NULL,
     updated_at    = NOW()
-WHERE id = $1
-  AND ($2::text IS NULL OR tenant_id = $2)
+WHERE id = $3
+  AND attempts < $2::int
+  AND ($4::text IS NULL OR tenant_id = $4)
 RETURNING id, event_type, target_url, payload, status, attempts, max_attempts, next_retry_at, last_error, sent_at, tenant_id, created_by, created_at, updated_at
 `
 
 type ResetOutboxMessageParams struct {
+	More     int32       `json:"more"`
+	Limit    int32       `json:"limit"`
 	ID       uuid.UUID   `json:"id"`
 	TenantID pgtype.Text `json:"tenant_id"`
 }
 
+// A manual retry gives a message more attempts, up to the limit over its whole
+// life; a message at the limit is not found.
 func (q *Queries) ResetOutboxMessage(ctx context.Context, arg ResetOutboxMessageParams) (OutbOutboxMessage, error) {
-	row := q.db.QueryRow(ctx, resetOutboxMessage, arg.ID, arg.TenantID)
+	row := q.db.QueryRow(ctx, resetOutboxMessage,
+		arg.More,
+		arg.Limit,
+		arg.ID,
+		arg.TenantID,
+	)
 	var i OutbOutboxMessage
 	err := row.Scan(
 		&i.ID,

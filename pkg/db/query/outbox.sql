@@ -40,6 +40,7 @@ FOR UPDATE SKIP LOCKED;
 -- name: MarkOutboxMessageSent :one
 UPDATE outb_outbox_messages
 SET status   = 'sent',
+    attempts = attempts + 1,
     sent_at  = NOW(),
     updated_at = NOW()
 WHERE id = $1
@@ -56,14 +57,17 @@ WHERE id = $1
 RETURNING *;
 
 -- name: ResetOutboxMessage :one
+-- A manual retry gives a message more attempts, up to the limit over its whole
+-- life; a message at the limit is not found.
 UPDATE outb_outbox_messages
 SET status        = 'pending',
-    attempts      = 0,
+    max_attempts  = LEAST(GREATEST(max_attempts, attempts + sqlc.arg('more')::int), sqlc.arg('limit')::int),
     last_error    = NULL,
     next_retry_at = NOW(),
     sent_at       = NULL,
     updated_at    = NOW()
 WHERE id = sqlc.arg('id')
+  AND attempts < sqlc.arg('limit')::int
   AND (sqlc.narg('tenant_id')::text IS NULL OR tenant_id = sqlc.narg('tenant_id'))
 RETURNING *;
 

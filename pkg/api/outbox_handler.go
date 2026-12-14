@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 
@@ -11,6 +12,7 @@ import (
 	api "github.com/cto-up/outbox-lib/api/openapi"
 	"github.com/cto-up/outbox-lib/pkg/db"
 	"github.com/cto-up/outbox-lib/pkg/db/repository"
+	"github.com/cto-up/outbox-lib/pkg/service"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -88,9 +90,17 @@ func (h *OutboxHandler) ListOutboxMessages(c *gin.Context, params api.ListOutbox
 
 // RetryOutboxMessage implements api.ServerInterface.
 func (h *OutboxHandler) RetryOutboxMessage(c *gin.Context, id types.UUID) {
-	row, err := h.store.ResetOutboxMessage(c, repository.ResetOutboxMessageParams{ID: id, TenantID: tenantScope(c)})
+	row, err := h.store.ResetOutboxMessage(c, repository.ResetOutboxMessageParams{
+		ID: id, TenantID: tenantScope(c), More: service.AttemptsPerRetry, Limit: service.MaxAttempts,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			scope := tenantScope(c)
+			if msg, gerr := h.store.GetOutboxMessageByID(c, id); gerr == nil && (!scope.Valid || scope == msg.TenantID) {
+				c.JSON(http.StatusConflict, gin.H{"code": "too_many_attempts", "message": fmt.Sprintf(
+					"this message had %d attempts; the limit is %d, retries included. It was not sent again.", msg.Attempts, service.MaxAttempts)})
+				return
+			}
 			c.JSON(http.StatusNotFound, helpers.ErrorResponse(errNotFound))
 			return
 		}

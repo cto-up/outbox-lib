@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	api "github.com/cto-up/outbox-lib/api/openapi"
 	"github.com/cto-up/outbox-lib/pkg/db"
 	"github.com/cto-up/outbox-lib/pkg/db/migration"
+	"github.com/cto-up/outbox-lib/pkg/db/repository"
 )
 
 // itPool is a throwaway Postgres container with the migrations applied, never a
@@ -125,7 +127,7 @@ func TestAnAdminReachesOnlyTheirOwnMessages_Integration(t *testing.T) {
 		owner *string
 	}{{"ADMIN", &mine}, {"SUPER_ADMIN", &mine}, {"SUPER_ADMIN", &other}, {"SUPER_ADMIN", nil}} {
 		id := add(tc.owner)
-		if code := do(tc.role, "retry", id); code != http.StatusOK || state(id) != "pending 0" {
+		if code := do(tc.role, "retry", id); code != http.StatusOK || state(id) != "pending 5" {
 			t.Errorf("%s retries = %d, now %s", tc.role, code, state(id))
 		}
 		if code := do(tc.role, "delete", id); code != http.StatusNoContent || state(id) != "gone" {
@@ -146,5 +148,72 @@ func TestAnAdminReachesOnlyTheirOwnMessages_Integration(t *testing.T) {
 		if err := json.Unmarshal(body, &rows); code != http.StatusOK || err != nil || len(rows) != want {
 			t.Errorf("list %s = %d, %d rows, want %d: %s", query, code, len(rows), want, fmt.Sprintf("%.100s", body))
 		}
+	}
+}
+
+// office#870
+func TestAMessageIsTriedAtMostTwentyTimes_Integration(t *testing.T) {
+	ctx := t.Context()
+	pool := itPool(t)
+	store := db.NewStore(pool)
+	h := NewOutboxHandler(store, nil)
+	var id uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO outb_outbox_messages (event_type, target_url, tenant_id) VALUES ('it', 'https://example.com', 'a') RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	state := func() (status string, attempts, max int32) {
+		m, err := store.GetOutboxMessageByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Status, m.Attempts, m.MaxAttempts
+	}
+	// fail sends as the dispatcher of a host does, until the message is dead.
+	fail := func() {
+		for {
+			status, attempts, max := state()
+			if status == "dead" {
+				return
+			}
+			status = "failed"
+			if attempts+1 >= max {
+				status = "dead"
+			}
+			if _, err := store.MarkOutboxMessageFailed(ctx, repository.MarkOutboxMessageFailedParams{ID: id, Status: status, Attempts: attempts + 1, NextRetryAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	retry := func() (int, []byte) { return callAs("ADMIN", "a", http.MethodPost, "/"+id.String()+"/retry", h) }
+
+	fail()
+	for _, want := range []int32{10, 15, 20} {
+		if code, body := retry(); code != http.StatusOK {
+			t.Fatalf("a retry = %d %s", code, body)
+		}
+		fail()
+		if _, attempts, _ := state(); attempts != want {
+			t.Fatalf("%d attempts, want %d", attempts, want)
+		}
+	}
+	if code, body := retry(); code != http.StatusConflict || !strings.Contains(string(body), "20 attempts") {
+		t.Fatalf("a retry after 20 attempts = %d %s, want 409 with the limit", code, body)
+	}
+	if status, attempts, _ := state(); status != "dead" || attempts != 20 {
+		t.Fatalf("the refused retry left %s %d", status, attempts)
+	}
+	if code, _ := callAs("ADMIN", "b", http.MethodPost, "/"+id.String()+"/retry", h); code != http.StatusNotFound {
+		t.Fatalf("another tenant's retry after 20 attempts = %d, want 404", code)
+	}
+
+	// A message that arrived counts its last attempt, so it is not sent again for ever.
+	if _, err := pool.Exec(ctx, `UPDATE outb_outbox_messages SET status = 'pending', attempts = 19 WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := store.MarkOutboxMessageSent(ctx, id); err != nil || m.Attempts != 20 {
+		t.Fatalf("sent with %d attempts (%v), want 20", m.Attempts, err)
+	}
+	if code, _ := retry(); code != http.StatusConflict {
+		t.Fatalf("a message sent at its 20th attempt is retried: %d", code)
 	}
 }

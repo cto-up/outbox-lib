@@ -107,6 +107,14 @@ if err != nil {
 return tx.Commit(ctx)
 ```
 
+### Send to an address of our own
+
+A target is `https://` on a public host; anything else is refused when the message is added and again when it is sent, redirects included. Name the addresses of our own in code, as a scheme and a host:
+
+```go
+svc := service.NewService(store, service.AllowTargets("http://scribe:8080", "care://invocations"))
+```
+
 ### Register the admin API
 
 ```go
@@ -123,7 +131,7 @@ This mounts the following routes under `/admin-api/v1/outbox`:
 | Method   | Path                   | Role                | Description                                 |
 | -------- | ---------------------- | ------------------- | ------------------------------------------- |
 | `GET`    | `/messages`            | ADMIN / SUPER_ADMIN | List messages with filtering and pagination |
-| `POST`   | `/messages/{id}/retry` | ADMIN / SUPER_ADMIN | Reset a failed/dead message to pending      |
+| `POST`   | `/messages/{id}/retry` | ADMIN / SUPER_ADMIN | Send again; 409 after 20 attempts           |
 | `DELETE` | `/messages/{id}`       | ADMIN / SUPER_ADMIN | Hard-delete a message                       |
 
 SUPER_ADMIN can query across all tenants. ADMIN is automatically scoped to their own `tenant_id`.
@@ -148,7 +156,7 @@ pending ──► sent       (delivery succeeded)
                       ──► pending  (manual retry via API)
 ```
 
-The dispatcher (external to this library) should call `store.ClaimPendingMessages()` on a schedule. That query uses `FOR UPDATE SKIP LOCKED` so multiple dispatcher instances can run safely.
+The dispatcher (external to this library) should call `store.ClaimPendingMessages()` on a schedule. That query uses `FOR UPDATE SKIP LOCKED` so multiple dispatcher instances can run safely. Send each message with `svc.Deliver(ctx, msg)`, never with an HTTP client of your own: it applies the target rule at the moment of sending.
 
 ## Development
 
